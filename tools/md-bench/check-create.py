@@ -29,7 +29,12 @@ _, end = function(source)
 #include <stdlib.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "line %d: %s\n", __LINE__, #c); abort(); } } while (0)
 #define HASH(v) hash = (hash ^ (u64)(v)) * 1099511628211ULL
-static u8 punctuation[256];
+static const u8 punctuation[256] = {
+    ['#'] = MD_L1_HASH, ['>'] = MD_L1_GREATER, ['-'] = MD_L1_MINUS, ['+'] = MD_L1_PLUS,
+    ['='] = MD_L1_EQUALS, ['`'] = MD_L1_BACKTICK, ['*'] = MD_L1_ASTERISK, ['_'] = MD_L1_UNDERSCORE,
+    ['~'] = MD_L1_TILDE, ['|'] = MD_L1_PIPE, ['['] = MD_L1_OPEN_BRACKET, [']'] = MD_L1_CLOSE_BRACKET,
+    ['!'] = MD_L1_BANG, ['<'] = MD_L1_LESS, ['\\'] = MD_L1_BACKSLASH, ['&'] = MD_L1_AMPERSAND,
+};
 static u32 whitespace(const u8* bytes, u32 length, u32* pos, u32 col) {
     while (*pos < length) {
         if (bytes[*pos] == ' ') col += 1;
@@ -118,23 +123,17 @@ static u64 validate(const MdState* s, const u8* bytes, u32 length) {
     u32 l1 = 0, maps = 0;
     for (u32 i = 0; i < length;) {
         u8 byte = bytes[i];
-        if (byte != 0 && punctuation[byte] == 0 && byte != ' ' && byte != '\t' && byte != '\n') {
+        if (byte != 0 && punctuation[byte] == MD_L1_NONE) {
             i += 1;
             continue;
         }
         u32 end = i + 1;
         while (end < length && bytes[end] == byte) end += 1;
         if (byte) {
-            // The scanner drops single spaces between ordinary text within a SIMD group.
-            if (byte == ' ' && end == i + 1 && i % 32 != 0 && i % 32 != 31 && end < length) {
-                u8 left = bytes[i - 1], right = bytes[end];
-                if (left != 0 && punctuation[left] == 0 && left != ' ' && left != '\t' && left != '\n' && left != '\r' &&
-                    right != 0 && punctuation[right] == 0 && right != ' ' && right != '\t' && right != '\n' && right != '\r') {
-                    i = end;
-                    continue;
-                }
-            }
-            CHECK(l1 < s->l1_count && s->l1_tags[l1] == byte);
+            u8 tag = punctuation[byte];
+            if (byte == '#' && (end == length || bytes[end] == ' ' || bytes[end] == '\t' || bytes[end] == '\n'))
+                tag = MD_L1_HASH_SEPARATOR;
+            CHECK(l1 < s->l1_count && s->l1_tags[l1] == tag);
             CHECK(s->l1_offsets[l1] == i && s->l1_lengths[l1] == end - i);
             HASH(byte); HASH(i); HASH(end - i); l1 += 1;
         } else {
@@ -200,8 +199,6 @@ int main(int argc, char** argv) {
     DocView empty = {0};
     cursor = (MdCursor){.source = &empty};
     CHECK(md_fill(&cursor, large_bridge, 64, &window) == 0);
-    const char* marks = "#>-+=`*_~|[]!<\\&";
-    for (u32 i = 0; marks[i]; ++i) punctuation[(u8)marks[i]] = 1;
     Arena arena = arena_create(); ScratchArena scratch = scratch_create();
     const char* cases[] = {"", " \t", "\n\n", "p\n\n  ", "p\n \n\n\t", "a b \t\n",
         "\ttext\n# heading\nparagraph\n- item\n\n> quote\n", "####### text\n__\n~~\n",

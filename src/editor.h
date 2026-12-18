@@ -302,8 +302,8 @@ DrawLayer editor_get_ui_layer(rop(rw Editor) editor,
     assert(SCOPE_EDITOR, font_shaper_shape_error(&editor->fs_state) == FONTSHAPER_SHAPE_ERROR_NONE);
     assert(SCOPE_EDITOR, (u64)layer.glyph_count + count <= max(doc_stats.length, 1));
 
-    const FontShaperRecord* record    = font_shaper_next(&editor->fs_state);
-    u32                     color_idx = theme_idx(font_fg);
+    rwp(ro FontShaperRecord) record = font_shaper_next(&editor->fs_state);
+    u32 color_idx                   = theme_idx(font_fg);
     while (record != 0) {
         switch (record->kind) {
             case FONTSHAPER_RECORD_RUN:

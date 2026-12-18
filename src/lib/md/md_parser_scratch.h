@@ -212,10 +212,26 @@ STATIC_ASSERT(sizeof(MdL0Extra) == 2);
 
 typedef struct MdL1Metadata MdL1Metadata;
 
-// L1 tags store the ASCII marker plus this flag on '#' runs with an ATX terminator.
-enum {
-    MD_L1_ATX_SEPARATOR = 0x80,
-};
+typedef enum MdL1Tag {
+    MD_L1_NONE,
+    MD_L1_HASH,
+    MD_L1_HASH_SEPARATOR,
+    MD_L1_GREATER,
+    MD_L1_MINUS,
+    MD_L1_PLUS,
+    MD_L1_EQUALS,
+    MD_L1_BACKTICK,
+    MD_L1_ASTERISK,
+    MD_L1_UNDERSCORE,
+    MD_L1_TILDE,
+    MD_L1_PIPE,
+    MD_L1_OPEN_BRACKET,
+    MD_L1_CLOSE_BRACKET,
+    MD_L1_BANG,
+    MD_L1_LESS,
+    MD_L1_BACKSLASH,
+    MD_L1_AMPERSAND,
+} MdL1Tag;
 
 typedef struct MdMap {
     u32        offset;
@@ -329,6 +345,26 @@ MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchAre
         ['~']  = MD_L0_FENCE_NO_TRAILING_TEXT,
     };
 
+    // Keep the lookup separate from the raw '#' test for GCC's hot path.
+    static const volatile u8 l1_tag_table[256] = {
+        ['#']  = MD_L1_HASH,
+        ['>']  = MD_L1_GREATER,
+        ['-']  = MD_L1_MINUS,
+        ['+']  = MD_L1_PLUS,
+        ['=']  = MD_L1_EQUALS,
+        ['`']  = MD_L1_BACKTICK,
+        ['*']  = MD_L1_ASTERISK,
+        ['_']  = MD_L1_UNDERSCORE,
+        ['~']  = MD_L1_TILDE,
+        ['|']  = MD_L1_PIPE,
+        ['[']  = MD_L1_OPEN_BRACKET,
+        [']']  = MD_L1_CLOSE_BRACKET,
+        ['!']  = MD_L1_BANG,
+        ['<']  = MD_L1_LESS,
+        ['\\'] = MD_L1_BACKSLASH,
+        ['&']  = MD_L1_AMPERSAND,
+    };
+
     const u32 buffer_capacity    = 4096;
     u8*       bridge             = scratch_alloc_aligned(scratch, u8, buffer_capacity);
     const u8* buffer_ptr         = NULL;
@@ -416,16 +452,17 @@ MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchAre
                 };
                 mappings_count += 1;
             } else {
-                u8 l1_tag = run_tag;
+                u8 l1_tag = l1_tag_table[run_tag];
                 if (run_tag == '#') {
                     if (run_end == source->total_length || lexical_tags[run_index] == ' ' ||
                         lexical_tags[run_index] == '\t' || lexical_tags[run_index] == '\n')
-                        l1_tag |= MD_L1_ATX_SEPARATOR;
+                        l1_tag = MD_L1_HASH_SEPARATOR;
                 }
-                l1_tags[l1_count]    = l1_tag;
-                l1_offsets[l1_count] = run_offset;
-                l1_lengths[l1_count] = run_length;
+                u32 slot = l1_count;
                 l1_count += 1;
+                l1_tags[slot]    = l1_tag;
+                l1_offsets[slot] = run_offset;
+                l1_lengths[slot] = run_length;
             }
         } else {
             if (run_tag == '\n') {
@@ -652,7 +689,7 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
     MdNode* nodes       = scratch_alloc_aligned(scratch, MdNode, capacity);
     u32     nodes_count = 0;
 
-    u8   fence_marker_byte   = 0;
+    u8   fence_marker_tag    = MD_L1_NONE;
     u32  fence_marker_length = 0; // Zero means no fence is open.
     u16* list_columns        = scratch_alloc_aligned(scratch, u16, state->l0_count);
     u32  list_stack_count    = 0;
@@ -746,7 +783,7 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                         u32 line_start = state->l0_offsets[line_idx];
                         while (state->l1_offsets[l1_idx] < line_start)
                             l1_idx += 1;
-                        if (state->l1_tags[l1_idx] == '#')
+                        if (state->l1_tags[l1_idx] == MD_L1_HASH)
                             tag = MD_L0_PARAGRAPH;
                     } else {
                         tag = MD_L0_PARAGRAPH;
@@ -760,13 +797,15 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 if (parent_idx < list_stack_count)
                     fence_marker_length = 0;
 
-                // A rejected bullet may still continue the current paragraph.
-                if (tag != MD_L0_UNORDERED_LIST) {
-                    if (parent_idx < list_stack_count)
-                        list_stack_count = parent_idx;
-                    paragraph_open = tag == MD_L0_PARAGRAPH && list_stack_count > 0 && fence_marker_length == 0 &&
-                                     pre_indent < (u32)list_columns[parent_idx] + 4;
-                }
+                // Defer both transitions for a bullet: a rejected marker may be lazy text.
+                if (tag == MD_L0_UNORDERED_LIST)
+                    goto check_all_loop_end;
+
+                list_stack_count = parent_idx;
+
+                // Update the leaf only after resolving the candidate and its container.
+                paragraph_open = tag == MD_L0_PARAGRAPH && parent_idx > 0 && fence_marker_length == 0 &&
+                                 pre_indent < (u32)list_columns[parent_idx] + 4;
 
             check_all_loop_end:
                 chunk_idx += 1;
@@ -813,12 +852,15 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                     l1_idx += 1;
 
                 // close the fence if the lengths are appropriate
-                if (state->l1_tags[l1_idx] == fence_marker_byte && state->l1_lengths[l1_idx] >= fence_marker_length)
+                if (state->l1_tags[l1_idx] == fence_marker_tag && state->l1_lengths[l1_idx] >= fence_marker_length)
                     fence_marker_length = 0;
             }
 
             goto state_accumulate_loop_end;
         }
+
+        u32 body_start;
+        u32 body_l1;
 
         // clang-format off
         switch (l0_tag) {
@@ -844,32 +886,16 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 if (state->l1_lengths[l1_idx] != 1)
                     goto rejected_bullet;
 
-                u32 body_start = l0_start + state->l0_common[l0_idx].content_start;
-                u32 body_l1    = l1_idx + 1;
+                body_start = l0_start + state->l0_common[l0_idx].content_start;
+                body_l1    = l1_idx + 1;
                 paragraph_open = post_indent <= 4 && body_start < l0_end - 1;
-                if (paragraph_open != 0 && body_l1 < state->l1_count && state->l1_offsets[body_l1] == body_start) {
-                    switch (state->l1_tags[body_l1]) {
-                        case '>':
-                            paragraph_open = false;
-                            break;
-                        case '#' | MD_L1_ATX_SEPARATOR:
-                            paragraph_open = state->l1_lengths[body_l1] > 6;
-                            break;
-                        case '`':
-                        case '~':
-                            paragraph_open = state->l1_lengths[body_l1] < 3;
-                            break;
-                        default:
-                            // Inline punctuation does not prevent a paragraph from opening.
-                            break;
-                    }
-                }
                 if (post_indent > 4)
                     post_indent = 1;
 
                 list_stack_count               = parent_idx + 1;
                 list_columns[list_stack_count] = (u16)(pre_indent + 1 + post_indent);
-                break;
+
+                goto resolve_leaf;
 
             rejected_bullet:
                 if (paragraph_open == 0) {
@@ -896,14 +922,15 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 while (state->l1_offsets[l1_idx] < l0_start)
                     l1_idx += 1;
 
+            open_fence:;
                 u8  marker = state->l1_tags[l1_idx];
                 u32 length = state->l1_lengths[l1_idx];
 
-                if (marker == '`' && l0_tag == MD_L0_FENCED_CODE_BLOCK) {
+                if (marker == MD_L1_BACKTICK && l0_tag != MD_L0_FENCE_NO_TRAILING_TEXT) {
                     // Backticks are not allowed in a backtick fence's info string.
                     u32 info_idx = l1_idx + 1;
                     while (unlikely(info_idx < state->l1_count) && state->l1_offsets[info_idx] < l0_end) {
-                        if (state->l1_tags[info_idx] == '`') {
+                        if (state->l1_tags[info_idx] == MD_L1_BACKTICK) {
                             goto state_accumulate_loop_end;
                         }
 
@@ -911,7 +938,7 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                     }
                 }
 
-                fence_marker_byte   = marker;
+                fence_marker_tag    = marker;
                 fence_marker_length = length;
                 paragraph_open      = false;
 
@@ -934,6 +961,30 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
             default: unreachable(); break;
         }
         // clang-format on
+        goto state_accumulate_loop_end;
+
+    resolve_leaf:
+        // A container prefix was consumed. Classify the first run of its content.
+        if (paragraph_open != 0 && body_l1 < state->l1_count && state->l1_offsets[body_l1] == body_start) {
+            switch (state->l1_tags[body_l1]) {
+                case MD_L1_GREATER:
+                    paragraph_open = false;
+                    break;
+                case MD_L1_HASH_SEPARATOR:
+                    paragraph_open = state->l1_lengths[body_l1] > 6;
+                    break;
+                case MD_L1_BACKTICK:
+                case MD_L1_TILDE:
+                    if (state->l1_lengths[body_l1] >= 3) {
+                        l1_idx = body_l1;
+                        goto open_fence;
+                    }
+                    break;
+                default:
+                    // Inline punctuation does not prevent a paragraph from opening.
+                    break;
+            }
+        }
 
     state_accumulate_loop_end:
         extra_idx += (l0_tag == MD_L0_BLOCK_QUOTE || l0_tag == MD_L0_UNORDERED_LIST);

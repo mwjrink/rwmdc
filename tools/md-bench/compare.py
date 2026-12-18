@@ -52,12 +52,17 @@ def declarations(source):
     state_start = source.index("typedef struct MdState {")
     state_end = source.index("} MdState;", state_start) + len("} MdState;")
     shared = source[:metadata_start] + source[metadata_end:state_start] + source[state_end:fill_start] + source[fill_end:start]
+    l1_enum = re.search(r"typedef enum MdL1Tag\s*\{[^}]*\}\s*MdL1Tag;", shared)
+    if l1_enum:
+        shared = shared.replace(l1_enum[0], "")
+    shared = re.sub(r"enum\s*\{\s*MD_L1_ATX_SEPARATOR\s*=\s*0x80\s*,?\s*\};", "", shared)
     shared = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", "", shared, flags=re.S).split())
     return dict(start=start, end=end, fill=source[fill_start:fill_end], shared=shared, schema=schema,
+                l1_enum=l1_enum[0] if l1_enum else "",
                 metadata=source[metadata_start:metadata_end], state=source[state_start:state_end])
 
 
-def adapter(variant, schema):
+def adapter(variant, schema, l1_enum):
     fields = ["l0_tags", "l0_offsets", "l0_count", "l1_tags", "l1_offsets", "l1_lengths", "l1_count",
               "mappings", "mappings_count"]
     if schema in {"split", "thin"}:
@@ -69,6 +74,8 @@ def adapter(variant, schema):
     initializers = ", ".join("." + field + " = s." + field for field in fields)
     if schema == "thin":
         initializers += ", .thin_metadata = 1"
+    if l1_enum:
+        initializers += ", .enum_l1 = 1"
     return (f"static BenchState create_{variant}(const DocView* source, Arena* arena, ScratchArena* scratch) {{\n"
             f"    MdState{variant.title()} s = md_create_{variant}(source, arena, scratch);\n"
             f"    return (BenchState){{{initializers}}};\n}}\n")
@@ -130,6 +137,8 @@ def main():
     old, new = declarations(baseline), declarations(candidate)
     if old["shared"] != new["shared"]:
         parser.error("Shared declarations differ outside metadata/MdState/md_fill")
+    if old["l1_enum"] and new["l1_enum"] and old["l1_enum"] != new["l1_enum"]:
+        parser.error("L1 enum declarations differ")
     schemas = {old["schema"], new["schema"]}
     if old["schema"] == new["schema"] and old["metadata"] != new["metadata"]:
         parser.error("Metadata declarations differ within the same schema")
@@ -137,13 +146,18 @@ def main():
     (out / "candidate-source.h").write_text(candidate)
     flags = (f'#define BENCH_LEGACY {int("legacy" in schemas)}\n'
              f'#define BENCH_SPLIT {int("split" in schemas)}\n'
-             f'#define BENCH_THIN {int("thin" in schemas)}\n')
+             f'#define BENCH_THIN {int("thin" in schemas)}\n'
+             f'#define BENCH_L1_ENUM {int(bool(old["l1_enum"] or new["l1_enum"]))}\n')
     baseline_body = baseline[:old["end"]].replace("MdState", "MdStateBaseline")
     if old["schema"] == "thin":
         baseline_body = baseline_body.replace("MdL0Common", "MdL0CommonThin").replace("MdL0Extra", "MdL0ExtraThin")
     baseline_body = baseline_body.replace("md_create(", "md_create_baseline(", 1)
     (out / "baseline.h").write_text(flags + baseline_body)
     candidate_decls = ""
+    if new["l1_enum"] and not old["l1_enum"]:
+        candidate_decls += new["l1_enum"] + "\n"
+    if not new["l1_enum"] and "MD_L1_ATX_SEPARATOR" in candidate and "MD_L1_ATX_SEPARATOR" not in baseline:
+        candidate_decls += "enum { MD_L1_ATX_SEPARATOR = 0x80 };\n"
     if old["schema"] != new["schema"]:
         candidate_decls += new["metadata"]
     candidate_decls += new["state"].replace("MdState", "MdStateCandidate") + "\n"
@@ -156,7 +170,8 @@ def main():
         candidate_decls += new["fill"].replace("md_fill(", "md_fill_candidate(") + "\n"
         candidate_body = candidate_body.replace("md_fill(", "md_fill_candidate(")
     (out / "candidate.h").write_text(candidate_decls + candidate_body)
-    (out / "adapters.h").write_text(adapter("baseline", old["schema"]) + adapter("candidate", new["schema"]))
+    (out / "adapters.h").write_text(adapter("baseline", old["schema"], old["l1_enum"]) +
+                                    adapter("candidate", new["schema"], new["l1_enum"]))
     shutil.copyfile(HERE / "bench.c", out / "bench.c")
     includes = out / "include"
     (includes / "lib/grim").mkdir(parents=True)

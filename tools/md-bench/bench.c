@@ -16,6 +16,7 @@ typedef struct BenchState {
     u32 thin_metadata;
     u32 trailing_blank_count;
     const u8* l1_tags;
+    bool enum_l1;
     const u32* l1_offsets;
     const u32* l1_lengths;
     u32 l1_count;
@@ -95,6 +96,20 @@ static u64 check(const BenchState* state, const DocView* source) {
         if (i && state->l1_offsets[i - 1] >= state->l1_offsets[i]) abort();
         // Historical headers omit whitespace and some encode the ATX separator bit.
         u8 tag = state->l1_tags[i] & 0x7f;
+#if BENCH_L1_ENUM
+        if (state->enum_l1) {
+            static const u8 marker[] = {
+                [MD_L1_HASH] = '#', [MD_L1_HASH_SEPARATOR] = '#', [MD_L1_GREATER] = '>',
+                [MD_L1_MINUS] = '-', [MD_L1_PLUS] = '+', [MD_L1_EQUALS] = '=', [MD_L1_BACKTICK] = '`',
+                [MD_L1_ASTERISK] = '*', [MD_L1_UNDERSCORE] = '_', [MD_L1_TILDE] = '~', [MD_L1_PIPE] = '|',
+                [MD_L1_OPEN_BRACKET] = '[', [MD_L1_CLOSE_BRACKET] = ']', [MD_L1_BANG] = '!', [MD_L1_LESS] = '<',
+                [MD_L1_BACKSLASH] = '\\', [MD_L1_AMPERSAND] = '&',
+            };
+            if (state->l1_tags[i] >= sizeof(marker)) abort();
+            tag = marker[state->l1_tags[i]];
+            if (tag == 0) abort();
+        }
+#endif
         if (tag == ' ' || tag == '\t' || tag == '\n') continue;
         hash = (hash ^ state->l1_offsets[i]) * 1099511628211ULL;
         hash = (hash ^ state->l1_lengths[i]) * 1099511628211ULL;
