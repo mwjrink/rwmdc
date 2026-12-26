@@ -886,8 +886,8 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 if (state->l1_lengths[l1_idx] != 1)
                     goto rejected_bullet;
 
-                body_start = l0_start + state->l0_common[l0_idx].content_start;
-                body_l1    = l1_idx + 1;
+                body_start     = l0_start + state->l0_common[l0_idx].content_start;
+                body_l1        = l1_idx + 1;
                 paragraph_open = post_indent <= 4 && body_start < l0_end - 1;
                 if (post_indent > 4)
                     post_indent = 1;
@@ -922,25 +922,27 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 while (state->l1_offsets[l1_idx] < l0_start)
                     l1_idx += 1;
 
-            open_fence:;
-                u8  marker = state->l1_tags[l1_idx];
-                u32 length = state->l1_lengths[l1_idx];
+            open_fence:
+                {
+                    u8  marker = state->l1_tags[l1_idx];
+                    u32 length = state->l1_lengths[l1_idx];
 
-                if (marker == MD_L1_BACKTICK && l0_tag != MD_L0_FENCE_NO_TRAILING_TEXT) {
-                    // Backticks are not allowed in a backtick fence's info string.
-                    u32 info_idx = l1_idx + 1;
-                    while (unlikely(info_idx < state->l1_count) && state->l1_offsets[info_idx] < l0_end) {
-                        if (state->l1_tags[info_idx] == MD_L1_BACKTICK) {
-                            goto state_accumulate_loop_end;
+                    if (marker == MD_L1_BACKTICK && l0_tag != MD_L0_FENCE_NO_TRAILING_TEXT) {
+                        // Backticks are not allowed in a backtick fence's info string.
+                        u32 info_idx = l1_idx + 1;
+                        while (unlikely(info_idx < state->l1_count) && state->l1_offsets[info_idx] < l0_end) {
+                            if (state->l1_tags[info_idx] == MD_L1_BACKTICK) {
+                                goto state_accumulate_loop_end;
+                            }
+
+                            info_idx += 1;
                         }
-
-                        info_idx += 1;
                     }
-                }
 
-                fence_marker_tag    = marker;
-                fence_marker_length = length;
-                paragraph_open      = false;
+                    fence_marker_tag    = marker;
+                    fence_marker_length = length;
+                    paragraph_open      = false;
+                }
 
                 break;
                 // clang-format off
