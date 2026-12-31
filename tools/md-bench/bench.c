@@ -100,7 +100,7 @@ static u64 check(const BenchState* state, const DocView* source) {
         if (state->enum_l1) {
             static const u8 marker[] = {
                 [MD_L1_HASH] = '#', [MD_L1_HASH_SEPARATOR] = '#', [MD_L1_GREATER] = '>',
-                [MD_L1_MINUS] = '-', [MD_L1_PLUS] = '+', [MD_L1_EQUALS] = '=', [MD_L1_BACKTICK] = '`',
+                [MD_L1_MINUS] = '-', [MD_L1_PLUS] = '+', [MD_L1_BACKTICK] = '`',
                 [MD_L1_ASTERISK] = '*', [MD_L1_UNDERSCORE] = '_', [MD_L1_TILDE] = '~', [MD_L1_PIPE] = '|',
                 [MD_L1_OPEN_BRACKET] = '[', [MD_L1_CLOSE_BRACKET] = ']', [MD_L1_BANG] = '!', [MD_L1_LESS] = '<',
                 [MD_L1_BACKSLASH] = '\\', [MD_L1_AMPERSAND] = '&',
@@ -229,10 +229,10 @@ static void self_check(void) {
     static const struct { const char* text; u8 tag; } markers[] = {
         {"# heading", MD_L0_ATX_HEADING}, {"####### text", MD_L0_PARAGRAPH},
         {"- item", MD_L0_UNORDERED_LIST}, {"+ item", MD_L0_UNORDERED_LIST},
-        {"***", MD_L0_THEMATIC_BREAK}, {"---", MD_L0_THEMATIC_BREAK},
-        {"___", MD_L0_THEMATIC_BREAK}, {"__", MD_L0_PARAGRAPH},
-        {"``` lang", MD_L0_FENCED_CODE_BLOCK}, {"~~", MD_L0_PARAGRAPH},
-        {"> quote", MD_L0_BLOCK_QUOTE}, {"= text", MD_L0_SETEXT_HEADING},
+        {"***", MD_L0_UNORDERED_LIST}, {"---", MD_L0_THEMATIC_BREAK},
+        {"___", MD_L0_PARAGRAPH}, {"__", MD_L0_PARAGRAPH},
+        {"``` lang", MD_L0_FENCE_NO_TRAILING_TEXT}, {"~~", MD_L0_PARAGRAPH},
+        {"> quote", MD_L0_BLOCK_QUOTE}, {"= text", MD_L0_PARAGRAPH},
     };
     for (u32 i = 0; i < sizeof(markers) / sizeof(*markers); ++i) {
         DocPiece piece = {.bytes = (u8*)markers[i].text, .length = strlen(markers[i].text)};

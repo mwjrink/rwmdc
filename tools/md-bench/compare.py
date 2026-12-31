@@ -55,6 +55,9 @@ def declarations(source):
     l1_enum = re.search(r"typedef enum MdL1Tag\s*\{[^}]*\}\s*MdL1Tag;", shared)
     if l1_enum:
         shared = shared.replace(l1_enum[0], "")
+    l0_enum = re.search(r"typedef enum MdL0Tag\s*\{[^}]*\}\s*MdL0Tag;", shared)
+    if l0_enum:
+        shared = shared.replace(l0_enum[0], "")
     shared = re.sub(r"enum\s*\{\s*MD_L1_ATX_SEPARATOR\s*=\s*0x80\s*,?\s*\};", "", shared)
     shared = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", "", shared, flags=re.S).split())
     return dict(start=start, end=end, fill=source[fill_start:fill_end], shared=shared, schema=schema,

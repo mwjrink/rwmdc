@@ -184,15 +184,12 @@ typedef enum MdL0Tag {
     MD_L0_PARAGRAPH,
     MD_L0_THEMATIC_BREAK,
     MD_L0_UNORDERED_LIST,
-    // TODO MD_L0_ORDERED_LIST,
-    // TODO MD_L0_HTML,
+    // DROPPED MD_L0_HTML,
+    // DROPPED MD_L0_TABLE, // NOT IN COMMONMARK SPEC
     // TODO MD_L0_LINK_REF,
-    // TODO MD_L0_TABLE, // NOT IN COMMONMARK SPEC
     MD_L0_ATX_HEADING,
-    MD_L0_SETEXT_HEADING,
     MD_L0_BLOCK_QUOTE,
-    MD_L0_FENCED_CODE_BLOCK,
-    MD_L0_FENCE_NO_TRAILING_TEXT,
+    MD_L0_FENCE,
 } MdL0Tag;
 
 typedef union MdL0Common {
@@ -200,7 +197,7 @@ typedef union MdL0Common {
         u16 pre_indent;    // Leading indentation columns.
         u16 content_start; // Byte offset from the L0 start, past the raw prefix.
     };
-    u32 line_count; // BLANK: physical blank-line count.
+    u32 line_count;        // BLANK: physical blank-line count.
 } MdL0Common;
 STATIC_ASSERT(sizeof(MdL0Common) == 4);
 
@@ -219,7 +216,6 @@ typedef enum MdL1Tag {
     MD_L1_GREATER,
     MD_L1_MINUS,
     MD_L1_PLUS,
-    MD_L1_EQUALS,
     MD_L1_BACKTICK,
     MD_L1_ASTERISK,
     MD_L1_UNDERSCORE,
@@ -322,28 +318,47 @@ internal u32 md_fill(MdCursor* cursor, u8* bridge, u32 capacity, const u8** byte
 }
 
 MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchArena) scratch) {
-    MdCursor         cursor       = {.source = source};
-    static const u8  candidates[] = {'\n', 0,   '\t', '\r', ' ', '#', '>', '-', '+',  '=', '`',
-                                     '*',  '_', '~',  '|',  '[', ']', '!', '<', '\\', '&'};
-    // TODO: Precompute the fixed scanner table instead of rebuilding it per parse.
-    SimdByteScanMany table        = simd_byte_scan_many_init(candidates, sizeof(candidates));
-    SimdByteRunCarry run_carry    = {0};
+    MdCursor        cursor       = {.source = source};
+    static const u8 candidates[] = {
+        '\n',
+        0,
+        '\t',
+        '\r',
+        ' ',
+        '>',
+        '#',
+        '-',
+        '+',
+        '`',
+        '*',
+        '_',
+        '~',
+        '!',
+        '\\',
+    };
+    // TODO Precompute the fixed scanner table instead of rebuilding it per parse.
+    SimdByteScanMany table     = simd_byte_scan_many_init(candidates, sizeof(candidates));
+    SimdByteRunCarry run_carry = {0};
 
     // Unspecified bytes have no block candidate (MD_L0_NONE).
+    // clang-format off
     static const u8 l0_tag_table[256] = {
         ['\n'] = MD_L0_BLANK,
         ['\t'] = MD_L0_BLANK,
         [' ']  = MD_L0_BLANK,
-        ['#']  = MD_L0_ATX_HEADING,
-        ['*']  = MD_L0_UNORDERED_LIST,
-        ['+']  = MD_L0_UNORDERED_LIST,
-        ['-']  = MD_L0_UNORDERED_LIST,
-        ['=']  = MD_L0_SETEXT_HEADING,
-        ['>']  = MD_L0_BLOCK_QUOTE,
-        ['_']  = MD_L0_THEMATIC_BREAK,
-        ['`']  = MD_L0_FENCE_NO_TRAILING_TEXT,
-        ['~']  = MD_L0_FENCE_NO_TRAILING_TEXT,
+
+        ['#'] = MD_L0_ATX_HEADING,
+
+        ['*'] = MD_L0_UNORDERED_LIST,
+        ['+'] = MD_L0_UNORDERED_LIST,
+        ['-'] = MD_L0_UNORDERED_LIST,
+
+        ['>'] = MD_L0_BLOCK_QUOTE,
+
+        ['`'] = MD_L0_FENCE,
+        ['~'] = MD_L0_FENCE,
     };
+    // clang-format on
 
     // Keep the lookup separate from the raw '#' test for GCC's hot path.
     static const volatile u8 l1_tag_table[256] = {
@@ -351,18 +366,12 @@ MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchAre
         ['>']  = MD_L1_GREATER,
         ['-']  = MD_L1_MINUS,
         ['+']  = MD_L1_PLUS,
-        ['=']  = MD_L1_EQUALS,
         ['`']  = MD_L1_BACKTICK,
         ['*']  = MD_L1_ASTERISK,
         ['_']  = MD_L1_UNDERSCORE,
         ['~']  = MD_L1_TILDE,
-        ['|']  = MD_L1_PIPE,
-        ['[']  = MD_L1_OPEN_BRACKET,
-        [']']  = MD_L1_CLOSE_BRACKET,
         ['!']  = MD_L1_BANG,
-        ['<']  = MD_L1_LESS,
         ['\\'] = MD_L1_BACKSLASH,
-        ['&']  = MD_L1_AMPERSAND,
     };
 
     const u32 buffer_capacity    = 4096;
@@ -427,13 +436,13 @@ MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchAre
 
         u32 run_end;
         // No boundary after refilling means EOF.
-        if (run_index < run_count)
+        if (run_index != run_count)
             run_end = buffer_file_offset + run_offsets[run_index];
         else
             run_end = source->total_length;
 
         if (run_tag == 0 && !at_line_start) {
-            goto consume_body;
+            goto next_run;
         }
 
         u32 run_length = run_end - run_offset;
@@ -501,46 +510,20 @@ MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchAre
         }
 
         if (!at_line_start) {
-        consume_body:
-            line_tag -=
-                (MD_L0_FENCE_NO_TRAILING_TEXT - MD_L0_FENCED_CODE_BLOCK) * (line_tag == MD_L0_FENCE_NO_TRAILING_TEXT);
             goto next_run;
         }
 
         if (run_tag > 32 && run_tag != 128) {
             u8 l0_tag_lookup = l0_tag_table[run_tag];
 
-            switch (l0_tag_lookup) {
-                case MD_L0_THEMATIC_BREAK:
-                case MD_L0_FENCE_NO_TRAILING_TEXT: {
-                    if (run_length < 3) {
-                        l0_tag_lookup = MD_L0_NONE;
-                    }
-                    break;
-                }
-                case MD_L0_ATX_HEADING: {
-                    if (run_length > 6) {
-                        l0_tag_lookup = MD_L0_NONE;
-                    }
-                    break;
-                }
-                case MD_L0_UNORDERED_LIST: {
-                    if (run_tag == '-' || run_tag == '*') {
-                        if (run_length >= 3) {
-                            l0_tag_lookup = MD_L0_THEMATIC_BREAK;
-                        }
-                    }
-                    break;
-                }
-                case MD_L0_NONE:
-                    break;
-                default:
-                    break;
-            }
-
-            if (l0_tag_lookup != MD_L0_NONE) {
+            if (l0_tag_lookup != MD_L0_NONE)
                 l0_tag = l0_tag_lookup;
-            }
+            if ((l0_tag_lookup == MD_L0_FENCE) & (run_length < 3))
+                l0_tag = MD_L0_PARAGRAPH;
+            if ((l0_tag_lookup == MD_L0_ATX_HEADING) & (run_length > 6))
+                l0_tag = MD_L0_PARAGRAPH;
+            if ((run_tag == '-') & (run_length >= 3))
+                l0_tag = MD_L0_THEMATIC_BREAK;
         }
 
         line_tag               = l0_tag;
@@ -554,7 +537,7 @@ MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchAre
         indent = line_indent;
 
         run_offset = run_end;
-        if (run_index < run_count) {
+        if (run_index != run_count) {
             run_tag = lexical_tags[run_index];
             run_index += 1;
         }
@@ -568,20 +551,17 @@ MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchAre
                     simd_byte_scan_runs(buffer_ptr, buffer_length, &table, &run_carry, lexical_tags, run_offsets);
                 run_index = 0;
             }
-            if (run_index < run_count)
+            if (run_index != run_count)
                 run_end = buffer_file_offset + run_offsets[run_index];
             else
                 run_end = source->total_length;
             run_length = run_end - run_offset;
 
         consume_whitespace:
-            if (run_tag == ' ')
-                indent += run_length;
-            else
-                indent = ((indent >> 2) + run_length) << 2;
+            indent += run_length << (2 * (run_tag == '\t'));
 
             run_offset = run_end;
-            if (run_index < run_count) {
+            if (run_index != run_count) {
                 run_tag = lexical_tags[run_index];
                 run_index += 1;
             }
@@ -599,7 +579,7 @@ MdState md_create(rop(ro DocView) source, rop(rw Arena) arena, rop(rw ScratchAre
 
     next_run:
         run_offset = run_end;
-        if (run_index < run_count) {
+        if (likely(run_index != run_count)) {
             run_tag = lexical_tags[run_index];
             run_index += 1;
         }
@@ -677,11 +657,7 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
     assert(SCOPE_MARKDOWN, end > begin);
 
     // Setup: allocations, tables and state shared by both passes.
-    static const u8  context_tags[] = {MD_L0_FENCED_CODE_BLOCK,
-                                       MD_L0_FENCE_NO_TRAILING_TEXT,
-                                       MD_L0_BLOCK_QUOTE,
-                                       MD_L0_THEMATIC_BREAK,
-                                       MD_L0_UNORDERED_LIST};
+    static const u8  context_tags[] = {MD_L0_FENCE, MD_L0_BLOCK_QUOTE, MD_L0_THEMATIC_BREAK, MD_L0_UNORDERED_LIST};
     SimdByteScanMany context_table  = simd_byte_scan_many_init(context_tags, sizeof(context_tags));
 
     // Include L1 output capacity when inline resolution is implemented.
@@ -689,11 +665,10 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
     MdNode* nodes       = scratch_alloc_aligned(scratch, MdNode, capacity);
     u32     nodes_count = 0;
 
-    u8   fence_marker_tag    = MD_L1_NONE;
-    u32  fence_marker_length = 0; // Zero means no fence is open.
-    u16* list_columns        = scratch_alloc_aligned(scratch, u16, state->l0_count);
-    u32  list_stack_count    = 0;
-    u32  paragraph_open      = false;
+    u8   fence_marker_tag = MD_L1_NONE; // MD_L1_NONE means no fence is open.
+    u16* list_columns     = scratch_alloc_aligned(scratch, u16, state->l0_count);
+    u32  list_stack_count = 0;
+    u32  paragraph_open   = false;
 
     list_columns[list_stack_count] = 0; // Top-level content column.
 
@@ -778,7 +753,7 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 while (pre_indent < list_columns[parent_idx])
                     parent_idx -= 1;
 
-                if (tag == MD_L0_ATX_HEADING && (fence_marker_length == 0 || parent_idx < list_stack_count)) {
+                if (tag == MD_L0_ATX_HEADING && (fence_marker_tag == MD_L1_NONE || parent_idx < list_stack_count)) {
                     if (pre_indent < (u32)list_columns[parent_idx] + 4) {
                         u32 line_start = state->l0_offsets[line_idx];
                         while (state->l1_offsets[l1_idx] < line_start)
@@ -795,7 +770,7 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 }
 
                 if (parent_idx < list_stack_count)
-                    fence_marker_length = 0;
+                    fence_marker_tag = MD_L1_NONE;
 
                 // Defer both transitions for a bullet: a rejected marker may be lazy text.
                 if (tag == MD_L0_UNORDERED_LIST)
@@ -804,7 +779,7 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 list_stack_count = parent_idx;
 
                 // Update the leaf only after resolving the candidate and its container.
-                paragraph_open = tag == MD_L0_PARAGRAPH && parent_idx > 0 && fence_marker_length == 0 &&
+                paragraph_open = tag == MD_L0_PARAGRAPH && parent_idx > 0 && fence_marker_tag == MD_L1_NONE &&
                                  pre_indent < (u32)list_columns[parent_idx] + 4;
 
             check_all_loop_end:
@@ -837,12 +812,12 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
         chunk_idx += 1;
         active_hit_mask &= active_hit_mask - 1;
 
-        if (fence_marker_length != 0) {
-            if (l0_tag == MD_L0_FENCE_NO_TRAILING_TEXT) {
+        if (fence_marker_tag != MD_L1_NONE) {
+            if (l0_tag == MD_L0_FENCE) {
                 if (hit_checked == 0)
                     pre_indent = state->l0_common[l0_idx].pre_indent;
 
-                if (pre_indent >= (u32)list_columns[list_stack_count] + 4)
+                if (pre_indent != 0)
                     goto state_accumulate_loop_end;
 
                 u32 l0_start = state->l0_offsets[l0_idx];
@@ -851,9 +826,9 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 while (state->l1_offsets[l1_idx] < l0_start)
                     l1_idx += 1;
 
-                // close the fence if the lengths are appropriate
-                if (state->l1_tags[l1_idx] == fence_marker_tag && state->l1_lengths[l1_idx] >= fence_marker_length)
-                    fence_marker_length = 0;
+                // close the fence on any run of 3+ of the same character
+                if (state->l1_tags[l1_idx] == fence_marker_tag && state->l1_lengths[l1_idx] >= 3)
+                    fence_marker_tag = MD_L1_NONE;
             }
 
             goto state_accumulate_loop_end;
@@ -908,13 +883,12 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
             }
             case MD_L0_THEMATIC_BREAK:
             case MD_L0_BLOCK_QUOTE: break;
-            case MD_L0_FENCED_CODE_BLOCK:
-            case MD_L0_FENCE_NO_TRAILING_TEXT: {
+            case MD_L0_FENCE: {
                 // clang-format on
 
                 if (hit_checked == 0)
                     pre_indent = state->l0_common[l0_idx].pre_indent;
-                if (pre_indent >= (u32)list_columns[list_stack_count] + 4)
+                if (pre_indent != 0)
                     break;
 
                 // A fence candidate's leading marker is its first L1 run.
@@ -922,27 +896,8 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
                 while (state->l1_offsets[l1_idx] < l0_start)
                     l1_idx += 1;
 
-            open_fence:
-                {
-                    u8  marker = state->l1_tags[l1_idx];
-                    u32 length = state->l1_lengths[l1_idx];
-
-                    if (marker == MD_L1_BACKTICK && l0_tag != MD_L0_FENCE_NO_TRAILING_TEXT) {
-                        // Backticks are not allowed in a backtick fence's info string.
-                        u32 info_idx = l1_idx + 1;
-                        while (unlikely(info_idx < state->l1_count) && state->l1_offsets[info_idx] < l0_end) {
-                            if (state->l1_tags[info_idx] == MD_L1_BACKTICK) {
-                                goto state_accumulate_loop_end;
-                            }
-
-                            info_idx += 1;
-                        }
-                    }
-
-                    fence_marker_tag    = marker;
-                    fence_marker_length = length;
-                    paragraph_open      = false;
-                }
+                fence_marker_tag = state->l1_tags[l1_idx];
+                paragraph_open   = false;
 
                 break;
                 // clang-format off
@@ -952,12 +907,10 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
 
             case MD_L0_BLANK: 
             case MD_L0_PARAGRAPH: 
-            // TODO MD_L0_ORDERED_LIST,
-            // TODO MD_L0_HTML,
+            // DROPPED MD_L0_HTML,
+            // DROPPEDMD_L0_TABLE, // NOT IN COMMONMARK SPEC
             // TODO MD_L0_LINK_REF,
-            // TODO MD_L0_TABLE, // NOT IN COMMONMARK SPEC
             case MD_L0_ATX_HEADING:
-            case MD_L0_SETEXT_HEADING: 
             case MD_L0_EOF: 
             case MD_L0_NONE: // TODO should this go to the end of the enum for perf?
             default: unreachable(); break;
@@ -966,26 +919,10 @@ MdResult md_get(rop(rw MdState) state, rop(rw Arena) arena, rop(rw ScratchArena)
         goto state_accumulate_loop_end;
 
     resolve_leaf:
-        // A container prefix was consumed. Classify the first run of its content.
+        // Content after a bullet marker is always paragraph text.
+        // No sub-blocks (quotes, headings, fences) inside list items.
         if (paragraph_open != 0 && body_l1 < state->l1_count && state->l1_offsets[body_l1] == body_start) {
-            switch (state->l1_tags[body_l1]) {
-                case MD_L1_GREATER:
-                    paragraph_open = false;
-                    break;
-                case MD_L1_HASH_SEPARATOR:
-                    paragraph_open = state->l1_lengths[body_l1] > 6;
-                    break;
-                case MD_L1_BACKTICK:
-                case MD_L1_TILDE:
-                    if (state->l1_lengths[body_l1] >= 3) {
-                        l1_idx = body_l1;
-                        goto open_fence;
-                    }
-                    break;
-                default:
-                    // Inline punctuation does not prevent a paragraph from opening.
-                    break;
-            }
+            paragraph_open = true;
         }
 
     state_accumulate_loop_end:

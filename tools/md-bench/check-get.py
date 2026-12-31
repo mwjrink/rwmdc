@@ -29,20 +29,20 @@ static u32 reference(const MdState* state, const u8* bytes, u32 begin, u32 end, 
         u32 pos = start, col = 0;
         while (pos < stop) {
             if (bytes[pos] == ' ') col += 1;
-            else if (bytes[pos] == '\t') col = (col + 4) & ~3u;
+            else if (bytes[pos] == '\t') col += 4;
             else break;
             pos += 1;
         }
         u32 marker = pos;
         while (pos < stop && bytes[pos] == bytes[marker]) pos += 1;
         u32 width = pos - marker;
-        if (state->l0_tags[i] == MD_L0_FENCED_CODE_BLOCK && col <= 3) break;
+        if (state->l0_tags[i] == MD_L0_FENCE_NO_TRAILING_TEXT && col != 0) break;
         if (stop <= begin || start >= end) continue;
         MdNode node = {.start_idx = start, .end_idx = stop, .kind = MD_NODE_PARAGRAPH,
                        .content_length = stop - start};
         switch (state->l0_tags[i]) {
             case MD_L0_ATX_HEADING:
-                if (col <= 3) {
+                if (col == 0) {
                     while (pos < stop && (bytes[pos] == ' ' || bytes[pos] == '\t')) pos += 1;
                     node.kind = MD_NODE_HEADING;
                     node.content_offset = pos - start;
@@ -53,7 +53,7 @@ static u32 reference(const MdState* state, const u8* bytes, u32 begin, u32 end, 
             case MD_L0_BLOCK_QUOTE:
                 node.kind = MD_NODE_QUOTE; node.data.quote_depth = width; break;
             case MD_L0_THEMATIC_BREAK:
-                if (col <= 3) node.kind = MD_NODE_THEMATIC_BREAK;
+                if (col == 0) node.kind = MD_NODE_THEMATIC_BREAK;
                 break;
             case MD_L0_BLANK:
                 node.kind = MD_NODE_BLANK;

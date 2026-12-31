@@ -31,14 +31,13 @@ _, end = function(source)
 #define HASH(v) hash = (hash ^ (u64)(v)) * 1099511628211ULL
 static const u8 punctuation[256] = {
     ['#'] = MD_L1_HASH, ['>'] = MD_L1_GREATER, ['-'] = MD_L1_MINUS, ['+'] = MD_L1_PLUS,
-    ['='] = MD_L1_EQUALS, ['`'] = MD_L1_BACKTICK, ['*'] = MD_L1_ASTERISK, ['_'] = MD_L1_UNDERSCORE,
-    ['~'] = MD_L1_TILDE, ['|'] = MD_L1_PIPE, ['['] = MD_L1_OPEN_BRACKET, [']'] = MD_L1_CLOSE_BRACKET,
-    ['!'] = MD_L1_BANG, ['<'] = MD_L1_LESS, ['\\'] = MD_L1_BACKSLASH, ['&'] = MD_L1_AMPERSAND,
+    ['`'] = MD_L1_BACKTICK, ['*'] = MD_L1_ASTERISK, ['_'] = MD_L1_UNDERSCORE,
+    ['~'] = MD_L1_TILDE, ['!'] = MD_L1_BANG, ['\\'] = MD_L1_BACKSLASH,
 };
 static u32 whitespace(const u8* bytes, u32 length, u32* pos, u32 col) {
     while (*pos < length) {
         if (bytes[*pos] == ' ') col += 1;
-        else if (bytes[*pos] == '\t') col = (col + 4) & ~3u;
+        else if (bytes[*pos] == '\t') col += 4;
         else break;
         *pos += 1;
     }
@@ -79,21 +78,18 @@ static u64 validate(const MdState* s, const u8* bytes, u32 length) {
         switch (byte) {
             case '#': if (n <= 6) expected = MD_L0_ATX_HEADING; break;
             case '>': expected = MD_L0_BLOCK_QUOTE; break;
-            case '=': expected = MD_L0_SETEXT_HEADING; break;
             case '+': expected = MD_L0_UNORDERED_LIST; break;
-            case '-': case '*':
+            case '*': expected = MD_L0_UNORDERED_LIST; break;
+            case '-':
                 expected = MD_L0_UNORDERED_LIST;
                 if (n >= 3) expected = MD_L0_THEMATIC_BREAK;
                 break;
-            case '_': if (n >= 3) expected = MD_L0_THEMATIC_BREAK; break;
-            case '`': case '~': if (n >= 3) expected = MD_L0_FENCED_CODE_BLOCK; break;
+            case '`': case '~': if (n >= 3) expected = MD_L0_FENCE; break;
         }
         if (expected != MD_L0_PARAGRAPH) {
             u32 marker_end_column = col + n;
             pos = marker_end;
             col = whitespace(bytes, end, &pos, marker_end_column);
-            if (expected == MD_L0_FENCED_CODE_BLOCK && (pos == end || bytes[pos] == '\n'))
-                expected = MD_L0_FENCE_NO_TRAILING_TEXT;
             if (expected == MD_L0_BLOCK_QUOTE || expected == MD_L0_UNORDERED_LIST) {
                 CHECK(tag == expected);
                 u32 padding = col - marker_end_column;

@@ -52,15 +52,15 @@ out = Path(tempfile.mkdtemp(prefix="md-check-context-"))
 #include "parser.h"
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "line %d: %s\n", __LINE__, #c); abort(); } } while (0)
 int main(void) {
-    const u8 context_tags[] = {MD_L0_FENCED_CODE_BLOCK, MD_L0_FENCE_NO_TRAILING_TEXT,
+    const u8 context_tags[] = {MD_L0_FENCE_NO_TRAILING_TEXT,
                               MD_L0_BLOCK_QUOTE, MD_L0_THEMATIC_BREAK, MD_L0_UNORDERED_LIST};
     SimdByteScanMany context_table = simd_byte_scan_many_init(context_tags, sizeof(context_tags));
     ScratchArena storage = scratch_create(); ScratchArena* scratch = &storage;
     usize page = sysconf(_SC_PAGESIZE);
     const u32 sizes[] = {1, 2, 63, 64, 65, 129, 4095, 4096, 4097, 8193};
     const u8 sample_tags[] = {MD_L0_BLANK, MD_L0_PARAGRAPH, MD_L0_THEMATIC_BREAK,
-                             MD_L0_UNORDERED_LIST, MD_L0_ATX_HEADING, MD_L0_SETEXT_HEADING,
-                             MD_L0_BLOCK_QUOTE, MD_L0_FENCED_CODE_BLOCK, MD_L0_FENCE_NO_TRAILING_TEXT};
+                             MD_L0_UNORDERED_LIST, MD_L0_ATX_HEADING,
+                             MD_L0_BLOCK_QUOTE, MD_L0_FENCE_NO_TRAILING_TEXT};
     for (u32 pattern = 0; pattern < 6; ++pattern) {
         for (u32 k = 0; k < sizeof(sizes) / sizeof(*sizes); ++k) {
             u32 n = sizes[k]; usize readable = ((n + page - 1) / page) * page;
@@ -79,7 +79,7 @@ int main(void) {
                 if (pattern == 3) tags[i] = MD_L0_UNORDERED_LIST;
                 if (pattern == 4) {
                     tags[i] = MD_L0_PARAGRAPH;
-                    if ((i % 2048) == 1023) tags[i] = MD_L0_FENCED_CODE_BLOCK;
+                    if ((i % 2048) == 1023) tags[i] = MD_L0_FENCE_NO_TRAILING_TEXT;
                 }
                 if (pattern == 5) tags[i] = MD_L0_ATX_HEADING + (i % 2);
                 if (i + 1 == n) tags[i] = MD_L0_EOF;
