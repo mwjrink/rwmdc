@@ -12,7 +12,7 @@ a = source.index("    while (chunk_start < state->l0_count)", source.index("    
 loop = source[a:source.index("    // AT THIS POINT:", a)]
 fence_loop = loop.replace("state_accumulate_loop_end", "fence_test_loop_end").replace(
     "rewind_context", "fence_test_rewind").replace("rejected_bullet", "fence_test_rejected_bullet").replace(
-    "check_all_loop_end", "fence_test_check_all_loop_end").replace("open_fence", "fence_test_open_fence")
+    "check_all_loop_end", "fence_test_check_all_loop_end").replace("open_fence", "fence_test_open_fence").replace("resolve_leaf", "fence_test_resolve_leaf")
 qstart = source.index("        if (chunk_idx == buffer_size)", source.index("    // Loop 2:", start))
 qend = source.index("\n        }", qstart) + len("\n        }")
 query_refill = source[qstart:qend]
