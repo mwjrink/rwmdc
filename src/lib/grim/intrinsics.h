@@ -271,43 +271,66 @@ static force_inline(u32) simd_byte_scan_runs(rop(ro u8) src,
     u32              first    = !carry->started;
     u32              written  = 0;
 
-    for (u32 base = 0; base < count;) {
-        u32       take     = min(32, count - base);
-        const u8* input    = src + base;
-        u8        tail[32] = {0};
-        if (take < 32) {
-            memcpy(tail, input, take);
-            input = tail;
-        }
-
-        simdv_i256 raw   = _mm256_loadu_si256((const simdv_i256*)input);
-        simdv_i256 low   = _mm256_and_si256(raw, nibbles);
-        simdv_i256 high  = _mm256_and_si256(_mm256_srli_epi16(raw, 4), nibbles);
-        simdv_i256 found = _mm256_and_si256(_mm256_shuffle_epi8(low_lut, low), _mm256_shuffle_epi8(high_lut, high));
-        simdv_i256 tags  = _mm256_andnot_si256(_mm256_cmpeq_epi8(found, zero), raw);
-        tags = _mm256_or_si256(tags, _mm256_and_si256(_mm256_cmpeq_epi8(raw, zero), _mm256_set1_epi8((char)128)));
-        simdv_i256 bridge    = _mm256_permute2x128_si256(carry->previous, tags, 0x21);
-        simdv_i256 preceding = _mm256_alignr_epi8(tags, bridge, 15);
-
-        u32 spaces   = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(raw, _mm256_set1_epi8(' ')));
-        u32 text     = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(tags, zero));
-        u32 interior = spaces & (text << 1) & (text >> 1);
-        u32 same     = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(tags, preceding));
-        u32 changes  = ~(same | interior | (interior << 1));
-        changes      = (changes | first) & (u32)((UINT64_C(1) << take) - 1);
-        first        = 0;
-
-        if (changes) {
-#if defined(SIMD_USE_AVX512)
-            written += simd_emit_run_starts_avx512(tags, changes, base, classified + written, starts + written);
-#else
-            written +=
-                simd_emit_run_starts_avx2(tags, changes, base, count - written, classified + written, starts + written);
+#if !defined(SIMD_USE_AVX512)
+    simdv_i256 saved[128];
+    u64        masks[64];
 #endif
-        }
+    for (u32 origin = 0; origin < count;) {
+        u32 batch  = min(4096, count - origin);
+        u32 blocks = (batch + 31) / 32;
+#if !defined(SIMD_USE_AVX512)
+        masks[(blocks - 1) / 2] = 0;
+#endif
+        for (u32 j = 0; j < blocks; j += 1) {
+            u32       base     = origin + j * 32;
+            u32       take     = min(32, count - base);
+            const u8* input    = src + base;
+            u8        tail[32] = {0};
+            if (take < 32) {
+                memcpy(tail, input, take);
+                input = tail;
+            }
 
-        carry->previous = tags;
-        base += take;
+            simdv_i256 raw   = _mm256_loadu_si256((const simdv_i256*)input);
+            simdv_i256 low   = _mm256_and_si256(raw, nibbles);
+            simdv_i256 high  = _mm256_and_si256(_mm256_srli_epi16(raw, 4), nibbles);
+            simdv_i256 found = _mm256_and_si256(_mm256_shuffle_epi8(low_lut, low), _mm256_shuffle_epi8(high_lut, high));
+            simdv_i256 tags  = _mm256_andnot_si256(_mm256_cmpeq_epi8(found, zero), raw);
+            tags = _mm256_or_si256(tags, _mm256_and_si256(_mm256_cmpeq_epi8(raw, zero), _mm256_set1_epi8((char)128)));
+            simdv_i256 bridge    = _mm256_permute2x128_si256(carry->previous, tags, 0x21);
+            simdv_i256 preceding = _mm256_alignr_epi8(tags, bridge, 15);
+
+            u32 spaces   = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(raw, _mm256_set1_epi8(' ')));
+            u32 text     = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(tags, zero));
+            u32 interior = spaces & (text << 1) & (text >> 1);
+            u32 same     = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(tags, preceding));
+            u32 changes  = ~(same | interior | (interior << 1));
+            changes      = (changes | first) & (u32)((UINT64_C(1) << take) - 1);
+            first        = 0;
+
+#if defined(SIMD_USE_AVX512)
+            if (changes != 0)
+                written += simd_emit_run_starts_avx512(tags, changes, base, classified + written, starts + written);
+#else
+            memcpy((u8*)masks + j * sizeof(changes), &changes, sizeof(changes));
+            saved[j] = tags;
+#endif
+            carry->previous = tags;
+        }
+#if !defined(SIMD_USE_AVX512)
+        for (u32 k = 0; k < blocks; k += 2) {
+            u64 mask = masks[k / 2];
+
+            while (mask != 0) {
+                u32 offset = k * 32 + (u32)__builtin_ctzll(mask);
+                mask &= mask - 1;
+                classified[written] = ((const u8*)saved)[offset];
+                starts[written]     = origin + offset;
+                written += 1;
+            }
+        }
+#endif
+        origin += batch;
     }
     carry->started |= count != 0;
     return written;
